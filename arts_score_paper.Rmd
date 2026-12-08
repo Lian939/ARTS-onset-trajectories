@@ -1,0 +1,1292 @@
+---
+title: "Arts score paper"
+author: "Lianlian Du"
+output: html_document
+date: "`r Sys.Date()`"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, fig.width = 10, fig.height = 5)
+options(width = 120)
+```
+
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+# Knit or run this notebook with the working directory set to analysis/.
+# Input files belong in ../data/. See data/README.md. No participant data are stored in this repository.
+if (dir.exists(file.path("..", "data"))) {
+  MainFolder <- file.path("..", "data", "")
+  FigFolder <- file.path("..", "figures")
+} else if (dir.exists("data")) {
+  MainFolder <- file.path("data", "")
+  FigFolder <- "figures"
+} else {
+  stop("Place the input CSV files in data/, and set the working directory to analysis/ or the repository root.")
+}
+dir.create(FigFolder, showWarnings = FALSE, recursive = TRUE)
+
+if (!require("kableExtra")) install.packages("kableExtra")
+
+require(dplyr)
+require(tidyverse)
+require(ggplot2)
+require(ggeffects)
+require(tableone)
+require(kableExtra) 
+library(mclust)
+require(gridExtra)
+require(sjPlot)
+
+theme_DLL <- theme_bw() +
+  theme(panel.grid.major=element_line(color="gray90",linetype="dashed"),
+        panel.grid.minor=element_blank(),
+        axis.title.x = element_text(size=14, face="bold"),
+        axis.title.y = element_text(size=14, face="bold"),
+        axis.text.x = element_text(face="bold", size=14),
+        axis.text.y = element_text(face="bold", size=14),
+        legend.text = element_text(face="bold", size=14),
+        legend.position=c(0,1),
+        legend.justification=c(-0.05,1.02),
+        legend.title=element_text(face="bold", size=14))
+
+```
+
+## Read the RUSH longitudinal MRI data {.tabset .tabset-fade .tabset-pills}
+
+```{r, echo=FALSE,warning=FALSE, message=FALSE}
+#read mri art data
+mri_arts_long <-read.csv(paste0(MainFolder,"mri_arts_long.csv"), header=TRUE, sep=",")
+
+#baseline data
+mri_arts_base <- mri_arts_long %>% arrange(projid,age_scan) %>% 
+  group_by(projid) %>% slice(1) %>% ungroup() 
+#summary(mri_art_base)
+```
+
+### Arts score after translation {.tabset .tabset-fade .tabset-pills}
+
+The total sample size is N = 1283 after removing the missing arts_score, and then the sample size is 1195 after exclude N =88 at scanner RIRC. 
+
+#### The threshold using GMM model {.tabset .tabset-fade .tabset-pills}
+
+##### Model on Scanner UC or MG (N = 1195)
+
+When modeling on all scanner, the threshold is 0.3635, the threshold for UC or MG scanner is 0.388, the new threshold for UC or MG scanner after translation across scanners is 0.405.
+
+```{r, echo=FALSE,warning=FALSE, message=FALSE}
+#GMM model on arts_score
+# Select variables and look for distinct groups.
+mri_arts_last <- mri_arts_long %>% 
+  arrange(projid,age_scan) %>% 
+  group_by(projid) %>% 
+  slice(n()) %>% 
+  ungroup()
+
+mcl.model <- Mclust(mri_arts_last[, c("arts_score")])
+#mcl.model$G
+
+# Plot our results.
+#plot(mcl.model, what = "classification", main = "Mclust Classification")
+mri_arts_last_GMM<- mri_arts_last %>% 
+  mutate(class2 = mcl.model$classification,
+         prob2 = mcl.model$uncertainty) %>% 
+  mutate(class2 = factor(class2,levels=c("1","2"),
+                               labels= c("Low ARTS","High ARTS"))) 
+
+table(mri_arts_last_GMM$class2)
+#Did the 2 cluster differ on demographics or mri baseline age
+#combine the cluster
+mri_arts_long_GMM <- mri_arts_long %>% 
+  left_join(mri_arts_last_GMM %>% dplyr::select(projid,class2,prob2), 
+            by = "projid") 
+#check the threshold
+#probability>50%
+#arts_score = 0.405
+# spag<-mri_arts_long_GMM %>% 
+#   ggplot(aes(x = age_scan, 
+#              y = arts_score, 
+#              group = projid,
+#              color = class2)) + 
+#   geom_point(size=1, alpha=0.8)+
+#   geom_line(alpha=0.75,size=0.1) +#col=c("#bababa"),
+#   xlab("Age at MRI scan") + ylab("ARTS Score") + 
+#   guides(color=guide_legend(title=""),
+#          shape =guide_legend(title=""))+
+#   scale_x_continuous(breaks=c(50,60,70,80,90,100), limits = c(59,104)) + 
+#   geom_hline(aes(yintercept=0.405),color="blue",linetype="dashed")+
+#   scale_color_brewer(palette="Dark2")+
+#   scale_shape_manual(values = c(1,2,16,17)) +
+#   theme(
+#     plot.background = element_blank(), 
+#     axis.title.y = element_text(size = 10), 
+#     axis.title.x = element_text(size = 10),
+#     axis.text.x = element_text(size = 10),
+#     axis.text.y = element_text(size = 10))+
+#   theme_DLL
+library(dplyr)
+library(ggplot2)
+library(lme4)
+library(lmerTest)
+library(ggeffects)
+
+# make sure class2 is a factor
+mri_arts_long_GMM <- mri_arts_long_GMM %>%
+  mutate(class2 = factor(class2))
+
+# test whether slopes differ by class2
+fit_class2_slope <- lmer(
+  arts_score ~ age_scan * class2 + (1 | projid),
+  data = mri_arts_long_GMM
+)
+
+summary(fit_class2_slope)
+anova(fit_class2_slope)   # p value for age_scan:class2 tests slope difference
+
+# predicted lines by class2
+pred_class2 <- ggpredict(
+  fit_class2_slope,
+  terms = c("age_scan [59:104]", "class2")
+) %>%
+  as.data.frame()
+
+spag <- mri_arts_long_GMM %>% 
+  ggplot(aes(x = age_scan, 
+             y = arts_score, 
+             group = projid,
+             color = class2)) + 
+  geom_point(size = 1, alpha = 0.8) +
+  geom_line(alpha = 0.75, linewidth = 0.1) +
+  geom_line(
+    data = pred_class2,
+    aes(x = x, y = predicted, color = group, group = group),
+    inherit.aes = FALSE,
+    linewidth = 1.2
+  ) +
+  geom_hline(yintercept = 0.405, color = "blue", linetype = "dashed") +
+  xlab("Age at MRI scan") +
+  ylab("ARTS Score") + 
+  guides(color = guide_legend(title = ""), shape = guide_legend(title = "")) +
+  scale_x_continuous(breaks = c(50, 60, 70, 80, 90, 100), limits = c(59, 104)) + 
+  scale_color_brewer(palette = "Dark2") +
+  scale_shape_manual(values = c(1, 2, 16, 17)) +
+  theme(
+    plot.background = element_blank(), 
+    axis.title.y = element_text(size = 10), 
+    axis.title.x = element_text(size = 10),
+    axis.text.x = element_text(size = 10),
+    axis.text.y = element_text(size = 10)
+  ) +
+  theme_DLL
+
+anova(fit_class2_slope)
+```
+```{r, echo=FALSE,warning=FALSE, message=FALSE,results='hide'}
+#Table 1
+mri_arts_long_GMM_base <- mri_arts_long_GMM %>% 
+  arrange(projid,age_scan) %>% 
+  group_by(projid) %>% 
+  mutate(base_fu_year = first(fu_year),
+         last_fu_year = last(fu_year),
+         base_age_scan = first(age_scan),
+         last_age_scan = last(age_scan),
+         dcfdx_3gp_base =  first(dcfdx_3gp),
+         dcfdx_3gp_last =  last(dcfdx_3gp),
+         count=n()) %>% 
+  slice(1) %>% ungroup() 
+
+#dput(names(mri_arts_long_GMM_base))
+listVars <- c("ad_signat_thck",  "fu_year", "count","arts_score", 
+"visit",  "icv_from_totvol", "icv", "study", "age_brain_mri", 
+ "WMPCT", "GMPCT", "CSFPCT", 
+"WMHPCT_LOG10", "msex", "race7", "diversity_grp", "educ", "base_age_scan","last_age_scan", 
+"WMHPCT","dcfdx_3gp_base","dcfdx_3gp_last","class2")
+
+catVars <- c( "study",  "msex", 
+              "race7", "diversity_grp","dcfdx_3gp_base","dcfdx_3gp_last")
+nonnormals <-c( "icv_from_totvol", "icv","count")
+
+table1 <- CreateTableOne(data =mri_arts_long_GMM_base, factorVars=catVars,strata = c("class2"), vars=listVars,addOverall = T)
+k<-print(table1, nonnormal = nonnormals, formatOptions = list(big.mark = ","))
+```
+```{r b1, echo=FALSE}
+ k %>%
+ kbl() %>%
+ kable_paper("hover", full_width = F)
+```
+
+
+##### {-}
+
+#### The onset age using SILA model {.tabset .tabset-fade .tabset-pills}
+
+##### Model on Scanner UC or MG
+
+```{r, echo=FALSE,warning=FALSE, message=FALSE}
+#read the onset estimation data from the matlab SILA code output
+arts_onset <- read.csv(file=paste0(MainFolder,"SILA_estimate_arts_mguc_translation_20241003.csv"), header=TRUE, sep=",")
+
+#combine the onset data to the mri data
+mri_arts_long_GMM1<-mri_arts_long_GMM %>% 
+  left_join(arts_onset %>% dplyr::select(projid,estaget0) %>% group_by(projid) %>% slice(1) %>% ungroup(), by = "projid") %>%
+    mutate(arts_chronicity = age_scan-estaget0) %>%  
+    mutate(age80 = age_brain_mri - 80,
+         agedeath90 = age_death-90,
+         msex.f = factor(msex,levels = c(0,1),labels = c("Female","Male")),
+         diversity_grp.f = factor(diversity_grp,levels = c(0,1,2,3),
+                                    labels = c("Non-Latino white",
+                                               "Non-Latino black",
+                                               "Latino",
+                                               "Other")),
+         adnc.f=factor(ad_adnc, levels = c(0,1),labels = c("No AD","AD")),
+         arteriol_scler.f=factor(arteriol_scler, levels = c(0,1,2,3),
+                                 labels = c("None","Mild","Moderate","Severe")),
+         nia_aa_sc.f=factor(nia_aa_sc, levels = c(0,1,2,3),
+                                 labels = c("No AD","Low AD","Intermediate AD","High AD")),
+         LB_7reg.f=factor(LB_7reg, levels = c(0,1),
+                                 labels = c("No LB","LB")),
+         HIP_SCL_MID.f=factor(HIP_SCL_MID, levels = c(0,1,2),
+                                 labels = c("None","Possible","Definite")),
+         HIP_SCL_MIC.f=factor(HIP_SCL_MIC, levels = c(0,1,2),
+                                 labels = c("None","Possible","Definite")),
+         HIP_SCL_YN_MID = ifelse(HIP_SCL_MID==2,1, 0),
+         HIP_SCL_YN_MID.f = factor(HIP_SCL_YN_MID,levels=c(0,1),labels=c("No","Yes")),
+         CAA_4GP.f=factor(CAA_4GP, levels = c(0,1,2,3),
+                                 labels = c("None","Mild","Moderate","Severe")),
+         cvda_4gp2.f=factor(cvda_4gp2, levels = c(0,1,2,3),
+                                 labels = c("None","Mild","Moderate","Severe")),
+         cvda_mods.f=factor(cvda_mods, levels = c(0,1),
+                                 labels = c("No","Yes")),
+         CI_NUM2_GTT.f=factor(CI_NUM2_GTT, levels = c(0,1),
+                                 labels = c("No Gross Infarctions","Gross Infarctions")),
+         CI_NUM2_MTT.f=factor(CI_NUM2_MTT, levels = c(0,1),
+                                 labels = c("No Micro Infarctions","Micro Infarctions")),
+         tdp_st4.f =factor(tdp_st4, levels = c(0,1,2,3),
+          labels = c("None","Amygdala","Amygdala + Limbic","Amygdala + Limbic + Neocortical")),
+         tdp_st2 = ifelse(tdp_st4==0|tdp_st4==1,0,1),
+         tdp_st2.f = factor(tdp_st2,levels=c(0,1),labels=c("No","Yes")),
+         arteriol_scler2gp = ifelse(arteriol_scler==0|arteriol_scler==1,0,1),
+         #across(c(cvda_4gp2,CAA_4GP), na_if, ""),
+         cvda_2gp = ifelse(cvda_4gp2==0|cvda_4gp2==1,0,1),
+         CAA_2gp = ifelse(CAA_4GP==0|CAA_4GP==1,0,1),
+         arteriol_scler2gp.f = factor(arteriol_scler2gp,levels=c(0,1),labels=c("negative","positive")),
+         cvda_2gp.f = factor(cvda_2gp,levels=c(0,1),labels=c("negative","positive")),
+         CAA_2gp.f = factor(CAA_2gp,levels=c(0,1),labels=c("negative","positive")))
+
+#new spaghetti plot
+mri_arts_long_GMM1_truc<- mri_arts_long_GMM1 %>% 
+  arrange(projid,age_scan) %>% group_by(projid) %>% 
+  mutate(last_arts_chronicity = last(arts_chronicity),
+         diff_arts_chronicity = arts_chronicity - last(arts_chronicity),
+         count=n()) %>% 
+  ungroup() %>% 
+  mutate(last_vchronicity_truc_id = ifelse(last_arts_chronicity<= -10, 1, 0),
+         last_vchronicity_truc = ifelse(last_arts_chronicity<= -10, -20, last_arts_chronicity)) %>% 
+  mutate(vchronicity_truc = ifelse(last_vchronicity_truc_id==1,last_vchronicity_truc+ diff_arts_chronicity, arts_chronicity))
+
+sila_curve1 <- read.csv(file=paste0(MainFolder,"SILA_arts_curve_mguc_translation_20241003.csv"), header=TRUE, sep=",")
+
+arts_onset_new <- arts_onset %>% 
+  mutate(vchronicity=age_scan-estaget0,
+         class2.n = ifelse(class2 == "arts_score-",0,1),
+         class2.f = factor(class2.n,levels=c(0,1),labels = c("Low ARTS","High ARTS"))) %>% 
+  left_join(mri_arts_long_GMM1_truc %>% 
+              rename(vchronicity_truc1 =vchronicity_truc) %>% 
+              dplyr::select(projid,age_scan,vchronicity_truc1), 
+            by = c("projid","age_scan")) %>% 
+  arrange(projid,age_scan) %>% group_by(projid) %>% 
+  mutate(last_vchronicity = last(vchronicity),
+         diff_vchronicity = vchronicity - last(vchronicity),
+         count=n()) %>% 
+  ungroup() %>% 
+  mutate(last_vchronicity_truc_id = ifelse(last_vchronicity<= -10, 1, 0),
+         last_vchronicity_truc = ifelse(last_vchronicity<= -10, -20, last_vchronicity)) %>% 
+  mutate(vchronicity_truc2 = ifelse(last_vchronicity_truc_id==1,last_vchronicity_truc+ diff_vchronicity, vchronicity),
+         vchronicity_truc = ifelse(vchronicity_truc2<=0,vchronicity_truc1,vchronicity_truc2))
+
+figure1b<- arts_onset_new %>% 
+  ggplot() + 
+  geom_point(data=arts_onset_new,
+               aes(x=vchronicity_truc, y=arts_score, group=class2,colour=class2.f),size=1) +    
+    geom_line(data=arts_onset_new,
+              aes(x=vchronicity_truc, y=arts_score, 
+                  group=projid,colour=class2.f),alpha=0.75,size=0.1) +
+  geom_line(data = sila_curve1, aes(x=adtime,y=val),alpha=0.8,size=0.5)+
+   scale_color_brewer(palette="Dark2")+
+    scale_x_continuous(breaks = seq(-20, 10, by = 10),
+                       limits = c(-30,10)) +
+    xlab("ARTS chronicity at MRI scan (y)") + ylab("ARTS Score") +
+    theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+  guides(shape =guide_legend(title=""),
+         linetype =guide_legend(title=""),
+         color=guide_legend(title=""))+
+  scale_shape_manual(values = c(1,2,16,17)) +
+  theme_DLL+
+  geom_hline(aes(yintercept=0.405),color="blue",linetype="dashed") 
+
+#ggsave("../fig/ARTS_sila_curve.png",figure2, width=8, height=6, units="in", dpi=600)
+library(patchwork)
+figure1<-spag+figure1b+ plot_annotation(tag_levels = "A")
+figure1
+ggsave(file.path(FigFolder, "figure1.png"), figure1, width=12, height=6, units="in", dpi=600)
+```
+
+##### {-}
+
+#### Sex and Race difference on the onset age {.tabset .tabset-fade .tabset-pills}
+
+##### Model on Scanner UC or MG
+
+```{r, echo=FALSE,warning=FALSE, message=FALSE}
+mri_arts_long_GMM1_last <- mri_arts_long_GMM1 %>% arrange(projid,age_scan) %>% 
+  group_by(projid) %>% 
+  slice(n()) %>% ungroup()
+
+model1<-lm(estaget0~age80+msex.f, data=mri_arts_long_GMM1_last)
+model2<-lm(estaget0~age80+msex.f+educ+diversity_grp.f+fu_year, 
+           data=mri_arts_long_GMM1_last)
+#Supplementary Table 1: Sex and racial correlate with ARTS score onset age 
+tab_model(model1,model2)
+
+#Figure 2
+bp <- ggstatsplot::ggbetweenstats(
+  data = mri_arts_long_GMM1_last,
+  x = msex.f,
+  y = estaget0,
+  type = "p", #yuan's trimmed means
+  var.equal = F,
+  results.subtitle = T,
+  bf.message = FALSE, 
+  notch = T,
+  messages = F,
+  mean.ci = TRUE, 
+  mean.label.args = list(size = 4.5), 
+  p.adjust.method = "none",
+  assumptions = FALSE,
+  xlab = "", 
+  ylab = "EHAOA" 
+)+theme_bw()+theme_DLL+ theme(legend.title=element_blank(),
+                              legend.position = "none")
+
+bp1 <- ggstatsplot::ggbetweenstats(
+  data = mri_arts_long_GMM1_last,
+  x = diversity_grp.f,
+  y = estaget0,
+  type = "np", #yuan's trimmed means
+  var.equal = F,
+  results.subtitle = T,
+  bf.message = FALSE, 
+  notch = T,
+  messages = F,
+  mean.ci = TRUE, 
+  mean.label.args = list(size = 4.5), 
+  p.adjust.method = "none",
+  assumptions = FALSE,
+  xlab = "", 
+  ylab = "EHAOA" 
+)+theme_bw()+theme_DLL+ theme(legend.title=element_blank(),
+                              legend.position = "none")
+
+#figure2a
+bp
+#figure2b
+bp1
+
+figure2 <- bp+bp1+plot_annotation(tag_levels = "A")
+figure2
+ggsave(file.path(FigFolder, "figure2.tiff"), figure2,
+       width = 16, height = 8,
+       units = "in", dpi = 500)
+```
+
+#Sensitivity Analysis
+
+```{r, echo=FALSE,warning=FALSE, message=FALSE}
+#match baseline age for sex
+mri_arts_long_GMM1_last_sub<-mri_arts_long_GMM1_last %>% 
+  filter(!is.na(age80)) 
+
+library(MatchIt)
+set.seed(1234)
+match.it <- matchit(msex.f ~ age80, data = mri_arts_long_GMM1_last_sub, method="nearest", ratio=1)
+a <- summary(match.it)
+
+df.match <- match.data(match.it)[1:ncol(mri_arts_long_GMM1_last_sub)]
+
+mri_arts_long_GMM1_last_sub1<-mri_arts_long_GMM1_last_sub %>% 
+  filter(!is.na(age80)) %>% 
+  filter(diversity_grp == 0|diversity_grp==1) %>% 
+  mutate(diversity_grp.f = factor(diversity_grp,levels=c(0,1),labels=c("Non-Latino white","Non-Latino black")))
+match.it1 <- matchit(diversity_grp.f ~ age80+msex+educ, data = mri_arts_long_GMM1_last_sub1, method="nearest", ratio=1)
+df.match1 <- match.data(match.it)[1:ncol(mri_arts_long_GMM1_last_sub1)]
+#Supplementary Figure 1
+bp <- ggstatsplot::ggbetweenstats(
+  data = df.match,
+  x = msex.f,
+  y = estaget0,
+  type = "p", #yuan's trimmed means
+  var.equal = F,
+  results.subtitle = T,
+  bf.message = FALSE, 
+  notch = T,
+  messages = F,
+  mean.ci = TRUE, 
+  mean.label.args = list(size = 4.5), 
+  p.adjust.method = "none",
+  assumptions = FALSE,
+  xlab = "", 
+  ylab = "EHAOA" 
+)+theme_bw()+theme_DLL+ theme(legend.title=element_blank(),
+                              legend.position = "none")
+bp
+
+bp1 <- ggstatsplot::ggbetweenstats(
+  data = df.match1,
+  x = diversity_grp.f,
+  y = estaget0,
+  type = "np", #yuan's trimmed means
+  var.equal = F,
+  results.subtitle = T,
+  bf.message = FALSE, 
+  notch = T,
+  messages = F,
+  mean.ci = TRUE, 
+  mean.label.args = list(size = 4.5), 
+  p.adjust.method = "none",
+  assumptions = FALSE,
+  xlab = "",
+  ylab = "EHAOA" 
+)+theme_bw()+theme_DLL+ theme(legend.title=element_blank(),
+                              legend.position = "none")
+bp1
+
+#bp+bp1+plot_annotation(tag_levels = 'A')
+
+```
+
+
+
+##### {-}
+
+#### Pathology difference on the onset age {.tabset .tabset-fade .tabset-pills}
+
+##### Cross sectional analysis
+
+```{r, echo=FALSE,warning=FALSE, message=FALSE}
+#Supplementary figure 2
+library(ggpubr)
+p <- ggboxplot(mri_arts_long_GMM1_last %>% filter(!is.na(ad_adnc)), x = "adnc.f", y = "estaget0",
+          color = "adnc.f", palette = "jco",
+          add = "jitter")+
+  #stat_compare_means()+ #  Add p-value
+  stat_compare_means(method = "t.test")+ # Change method
+  xlab("Pathological diagnosis of AD")+
+  ylab("EHAOA")+theme(legend.position = "none")
+
+p1 <- ggboxplot(mri_arts_long_GMM1_last %>% filter(!is.na(tdp_st2)), x = "tdp_st2.f", y = "estaget0",
+          color = "tdp_st2.f", palette = "jco",
+          add = "jitter")+
+  stat_compare_means(method = "t.test")+
+  xlab("LATE")+
+  ylab("EHAOA")+theme(legend.position = "none")
+p2 <- ggboxplot(mri_arts_long_GMM1_last %>% filter(!is.na(LB_7reg)), x = "LB_7reg.f", y = "estaget0",
+          color = "LB_7reg.f", palette = "jco",
+          add = "jitter")+ 
+  stat_compare_means(method = "t.test")+
+  xlab("Lewy bodies")+
+  ylab("EHAOA")+theme(legend.position = "none")
+p3 <- ggboxplot(mri_arts_long_GMM1_last %>% filter(!is.na(HIP_SCL_YN_MID)), x = "HIP_SCL_YN_MID.f", y = "estaget0",
+          color = "HIP_SCL_YN_MID.f", palette = "jco",
+          add = "jitter")+ 
+  stat_compare_means(method = "t.test")+
+  xlab("Hippocampal sclerosis")+
+  ylab("EHAOA")+theme(legend.position = "none")
+p4 <- ggboxplot(mri_arts_long_GMM1_last %>% filter(!is.na(arteriol_scler2gp)), x = "arteriol_scler2gp.f", y = "estaget0",
+          color = "arteriol_scler2gp.f", palette = "jco",
+          add = "jitter")+ 
+  stat_compare_means(method = "t.test")+
+  xlab("Arteriolosclerosis")+
+  ylab("EHAOA")+theme(legend.position = "none")
+p5 <- ggboxplot(mri_arts_long_GMM1_last %>% filter(!is.na(cvda_2gp)), x = "cvda_2gp.f", y = "estaget0",
+          color = "cvda_2gp.f", palette = "jco",
+          add = "jitter")+ 
+  stat_compare_means(method = "t.test")+
+  xlab("Atherosclerosis")+
+  ylab("EHAOA")+theme(legend.position = "none")
+p6 <- ggboxplot(mri_arts_long_GMM1_last %>% filter(!is.na(CAA_2gp)), x = "CAA_2gp.f", y = "estaget0",
+          color = "CAA_2gp.f", palette = "jco",
+          add = "jitter")+ stat_compare_means(method = "t.test")+
+  xlab("CAA")+
+  ylab("EHAOA")+theme(legend.position = "none")
+p7 <- ggboxplot(mri_arts_long_GMM1_last %>% filter(!is.na(CI_NUM2_GTT)), x = "CI_NUM2_GTT", y = "estaget0",
+          color = "CI_NUM2_GTT", palette = "jco",
+          add = "jitter")+ stat_compare_means(method = "t.test")+
+  xlab("Macroscopic infarcts")+
+  ylab("EHAOA")+theme(legend.position = "none")
+p8 <- ggboxplot(mri_arts_long_GMM1_last %>% filter(!is.na(CI_NUM2_MTT)), x = "CI_NUM2_MTT", y = "estaget0",
+          color = "CI_NUM2_MTT", palette = "jco",
+          add = "jitter")+ stat_compare_means(method = "t.test")+
+  xlab("Microinfarctions")+
+  ylab("EHAOA")+theme(legend.position = "none")
+p+p1+p2
+p3+p4+p5
+p6+p7+p8
+#linear regression
+model1<-lm(estaget0~agedeath90+msex.f+educ+diversity_grp.f+adnc.f, data=mri_arts_long_GMM1_last)
+model2<-lm(estaget0~agedeath90+msex.f+educ+diversity_grp.f+arteriol_scler.f, data=mri_arts_long_GMM1_last)
+model3<-lm(estaget0~agedeath90+msex.f+educ+diversity_grp.f+LB_7reg.f, data=mri_arts_long_GMM1_last)
+model4<-lm(estaget0~agedeath90+msex.f+educ+diversity_grp.f+HIP_SCL_MID.f, data=mri_arts_long_GMM1_last)
+model5<-lm(estaget0~agedeath90+msex.f+educ+diversity_grp.f+tdp_st4.f, data=mri_arts_long_GMM1_last)
+
+model6<-lm(estaget0~agedeath90+msex.f+educ+diversity_grp.f+CAA_2gp.f, data=mri_arts_long_GMM1_last)
+model7<-lm(estaget0~agedeath90+msex.f+educ+diversity_grp.f+cvda_4gp2.f, data=mri_arts_long_GMM1_last)
+model8<-lm(estaget0~agedeath90+msex.f+educ+diversity_grp.f+CI_NUM2_GTT.f, data=mri_arts_long_GMM1_last)
+model9<-lm(estaget0~agedeath90+msex.f+educ+diversity_grp.f+CI_NUM2_MTT.f, data=mri_arts_long_GMM1_last)
+model10<-lm(estaget0~agedeath90+msex.f+educ+diversity_grp.f+amylsqrt, data=mri_arts_long_GMM1_last)
+model11<-lm(estaget0~agedeath90+msex.f+educ+diversity_grp.f+tangsqrt, data=mri_arts_long_GMM1_last)
+
+model16<-lm(estaget0~agedeath90+msex.f+educ+diversity_grp.f+arteriol_scler2gp.f+CAA_2gp.f+cvda_2gp.f+CI_NUM2_GTT.f, data=mri_arts_long_GMM1_last)
+model17<-lm(estaget0~agedeath90+msex.f+educ+diversity_grp.f+arteriol_scler.f+CAA_2gp.f+cvda_2gp.f+CI_NUM2_GTT.f, data=mri_arts_long_GMM1_last)
+#Table 2
+tab_model(model16,model17)
+#Supplementary table 2
+tab_model(model1,model2,model3,model4,model5)
+tab_model(model6,model7,model8,model9,model10,model11)
+```
+
+##### Longitudinal data
+
+```{r, echo=FALSE,warning=FALSE, message=FALSE}
+require(lme4)
+require(sjPlot)
+
+plot1   <- ggplot(data=mri_arts_long_GMM1 %>% filter(!is.na(ad_adnc)),
+                  aes(x=arts_chronicity, y=arts_score,colour=adnc.f)) +
+  geom_point(size=1) +
+  geom_line(aes(group=projid),
+            colour="grey",
+            alpha=0.3) +
+  geom_smooth(method = "lm", fill = NA) +
+  scale_color_brewer(palette="Dark2")+
+  labs(x="ARTS Chronicity", y="ARTS Score") + 
+  theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+  theme (legend.position=c(0.7,0.22))
+
+plot2   <- ggplot(data=mri_arts_long_GMM1 %>% filter(!is.na(arteriol_scler)),
+                  aes(x=arts_chronicity, y=arts_score,colour=arteriol_scler.f)) +
+  geom_point(size=1) +
+  geom_line(aes(group=projid),
+            colour="grey",
+            alpha=0.3) +
+  geom_smooth(method = "lm", fill = NA) +
+  scale_color_brewer(palette="Dark2")+
+  labs(x="ARTS Chronicity", y="ARTS Score") +
+  theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+  theme (legend.position=c(0.65,0.35))
+plot1+plot2+plot_annotation(tag_levels = 'A')
+
+#Supplementary table 3
+mri_arts_long_GMM2 <- mri_arts_long_GMM1 %>% filter(!is.na(ad_adnc)) 
+
+lme4_null<-lmer(arts_score~1+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod1<-lmer(arts_score~arts_chronicity+educ+diversity_grp.f+msex.f+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod2<-lmer(arts_score~arts_chronicity*adnc.f+educ+diversity_grp.f+msex.f+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod3<-lmer(arts_score~arts_chronicity*adnc.f+educ+arts_chronicity*diversity_grp.f+arts_chronicity*msex.f+(1|projid),
+            data= mri_arts_long_GMM2)
+ 
+tab_model(lme4_mod1,lme4_mod2,lme4_mod3)
+
+
+mri_arts_long_GMM2 <- mri_arts_long_GMM2 %>% mutate(group = adnc.f)
+
+lmer2.tab <-  ggpredict(model=lme4_mod3,
+                         terms=c("arts_chronicity","adnc.f"),
+                         type="random") %>%
+   data.frame()
+ lmer2.agefilter <- group_by(mri_arts_long_GMM2, group) %>%
+   summarize(xmin=min(arts_chronicity, na.rm=TRUE),
+             xmax=max(arts_chronicity, na.rm=TRUE)) %>%
+   ungroup() %>%
+   merge(lmer2.tab, by="group") %>%
+   dplyr::select(x, predicted, std.error, conf.low, conf.high, group) %>%
+   arrange(x, group)
+
+ #Figure3a
+ lmer2.plot   <- ggplot(lmer2.agefilter,
+                        aes(x, predicted, colour = group, group=group)) +
+   geom_point(data=mri_arts_long_GMM2,
+              aes(x=arts_chronicity, y=arts_score, group=group,colour=group,
+                alpha=group),size=1,show.legend = FALSE) +
+   geom_line(data=mri_arts_long_GMM2,
+             aes(x=arts_chronicity, y=arts_score, group=projid),
+             colour="grey",
+             alpha=0.3) +
+   geom_line(size=1) +
+   scale_alpha_manual(name = "", values = c(.3, .4, .5))+
+   geom_ribbon(aes(ymin=conf.low, ymax=conf.high,
+                   colour=NULL, fill=group),
+               alpha=0.1) +
+   scale_color_brewer(palette="Dark2")+
+   labs(x="Arts chronicity", y="ARTS Score") +
+   theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+   theme (legend.position=c(0.65,0.35))
+lmer2.plot
+
+mri_arts_long_GMM2 <- mri_arts_long_GMM1 %>% filter(!is.na(arteriol_scler)) 
+
+lme4_null<-lmer(arts_score~1+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod1<-lmer(arts_score~arts_chronicity+educ+diversity_grp.f+msex.f+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod2<-lmer(arts_score~arts_chronicity*arteriol_scler.f+educ+diversity_grp.f+msex.f+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod3<-lmer(arts_score~arts_chronicity*arteriol_scler.f+educ+arts_chronicity*diversity_grp.f+arts_chronicity*msex.f+(1|projid),
+            data= mri_arts_long_GMM2)
+
+#Table 3
+tab_model(lme4_mod1,lme4_mod2,lme4_mod3)
+
+mri_arts_long_GMM2<-mri_arts_long_GMM2 %>% 
+  arrange(projid,fu_year) %>% 
+  group_by(projid) %>% 
+  mutate(firstarts = first(arts_score)) %>% ungroup()
+# lme4_mod0<-lmer(arts_score~firstarts+age_scan*arteriol_scler.f+educ+age_scan*diversity_grp.f+age_scan*msex.f+(1|projid),
+#             data= mri_arts_long_GMM2)
+# lme4_mod4<-lmer(arts_score~educ+arts_chronicity*arteriol_scler.f*diversity_grp.f+arts_chronicity*msex.f+(1|projid),
+#             data= mri_arts_long_GMM2)
+# 
+# tab_model(lme4_mod1,lme4_mod2,lme4_mod3,lme4_mod4)
+  
+ mri_arts_long_GMM2 <- mri_arts_long_GMM2 %>% mutate(group = arteriol_scler.f)
+
+ lmer2.tab <-  ggpredict(model=lme4_mod3,#lmer2_sens,
+                         terms=c("arts_chronicity","arteriol_scler.f"),
+                         type="random") %>%
+   data.frame()
+ lmer2.agefilter <- group_by(mri_arts_long_GMM2, group) %>%
+   summarize(xmin=min(arts_chronicity, na.rm=TRUE),
+             xmax=max(arts_chronicity, na.rm=TRUE)) %>%
+   ungroup() %>%
+   merge(lmer2.tab, by="group") %>%
+   dplyr::select(x, predicted, std.error, conf.low, conf.high, group) %>%
+   arrange(x, group)
+#Figure 3b
+ lmer3.plot   <- ggplot(lmer2.agefilter,
+                        aes(x, predicted, colour = group, group=group)) +
+   geom_point(data=mri_arts_long_GMM2,
+              aes(x=arts_chronicity, y=arts_score, group=group,colour=group,
+                alpha=group),size=1,show.legend = FALSE) +
+   geom_line(data=mri_arts_long_GMM2,
+             aes(x=arts_chronicity, y=arts_score, group=projid),
+             colour="grey",
+             alpha=0.3) +
+   geom_line(size=1) +
+   scale_alpha_manual(name = "", values = c(.3, .4, .5,.6))+
+   geom_ribbon(aes(ymin=conf.low, ymax=conf.high,
+                   colour=NULL, fill=group),
+               alpha=0.1) +
+   scale_color_brewer(palette="Dark2")+
+   labs(x="Arts chronicity", y="ARTS Score") +
+   theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+   theme (legend.position=c(0.65,0.35))
+ lmer3.plot
+ figure3 <- lmer2.plot+lmer3.plot+plot_annotation(tag_levels = "A")
+ figure3
+ ggsave(file.path(FigFolder, "figure3.png"), figure3, width=12, height=6, units="in", dpi=600)
+ #Figure 4b
+ mri_arts_long_GMM2 <- mri_arts_long_GMM2 %>% mutate(group = diversity_grp.f)
+ 
+ lmer2.tab <-  ggpredict(model=lme4_mod3,
+                         terms=c("arts_chronicity","diversity_grp.f"),
+                         type="random") %>%
+   data.frame()
+ lmer2.agefilter <- group_by(mri_arts_long_GMM2, group) %>%
+   summarize(xmin=min(arts_chronicity, na.rm=TRUE),
+             xmax=max(arts_chronicity, na.rm=TRUE)) %>%
+   ungroup() %>%
+   merge(lmer2.tab, by="group") %>%
+   dplyr::select(x, predicted, std.error, conf.low, conf.high, group) %>%
+   arrange(x, group)
+
+ lmer4.plot   <- ggplot(lmer2.agefilter,
+                        aes(x, predicted, colour = group, group=group)) +
+   geom_point(data=mri_arts_long_GMM2,
+              aes(x=arts_chronicity, y=arts_score, group=group,colour=group,
+                alpha=group),size=1,show.legend = FALSE) +
+   geom_line(data=mri_arts_long_GMM2,
+             aes(x=arts_chronicity, y=arts_score, group=projid),
+             colour="grey",
+             alpha=0.3) +
+   geom_line(size=1) +
+   scale_alpha_manual(name = "", values = c(.3, .4, .5,.6))+
+   geom_ribbon(aes(ymin=conf.low, ymax=conf.high,
+                   colour=NULL, fill=group),
+               alpha=0.1) +
+   scale_color_brewer(palette="Dark2")+
+   labs(x="Arts chronicity", y="ARTS Score") +
+   theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+   theme (legend.position=c(0.5,0.35))
+ lmer4.plot
+ 
+mri_arts_long_GMM2 <- mri_arts_long_GMM2 %>% mutate(group = msex.f)
+ 
+ lmer2.tab <-  ggpredict(model=lme4_mod3,
+                         terms=c("arts_chronicity","msex.f"),
+                         type="random") %>%
+   data.frame()
+ lmer2.agefilter <- group_by(mri_arts_long_GMM2, group) %>%
+   summarize(xmin=min(arts_chronicity, na.rm=TRUE),
+             xmax=max(arts_chronicity, na.rm=TRUE)) %>%
+   ungroup() %>%
+   merge(lmer2.tab, by="group") %>%
+   dplyr::select(x, predicted, std.error, conf.low, conf.high, group) %>%
+   arrange(x, group)
+#figure 4a
+ lmer5.plot   <- ggplot(lmer2.agefilter,
+                        aes(x, predicted, colour = group, group=group)) +
+   geom_point(data=mri_arts_long_GMM2,
+              aes(x=arts_chronicity, y=arts_score, group=group,colour=group,
+                alpha=group),size=1,show.legend = FALSE) +
+   geom_line(data=mri_arts_long_GMM2,
+             aes(x=arts_chronicity, y=arts_score, group=projid),
+             colour="grey",
+             alpha=0.3) +
+   geom_line(size=1) +
+   scale_alpha_manual(name = "", values = c(.3, .4, .5,.6))+
+   geom_ribbon(aes(ymin=conf.low, ymax=conf.high,
+                   colour=NULL, fill=group),
+               alpha=0.1) +
+   scale_color_brewer(palette="Dark2")+
+   labs(x="Arts chronicity", y="ARTS Score") +
+   theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+   theme (legend.position=c(0.65,0.35))
+ lmer5.plot
+ 
+ #Figure 4
+ figure4 <- lmer5.plot+lmer4.plot+plot_annotation(tag_levels = "A")
+ figure4
+ ggsave(file.path(FigFolder, "figure4.png"), figure4, width=12, height=6, units="in", dpi=600)
+# lmer2.tab <-  ggpredict(model=lme4_mod4,
+#                          terms=c("arts_chronicity","arteriol_scler.f","diversity_grp.f"),
+#                          type="random") %>%
+#    data.frame()
+#  
+# 
+# p <- ggplot(data = lmer2.tab, aes(x = x, y = predicted, group = group:facet)) + geom_line(size=0.8, aes(linetype=group, color=group)) + geom_point(size=2, aes(shape=facet, color=group))
+# p<- p + #scale_linetype_manual(values=c("dot","dotdash", "dashed","solid")) +
+#   scale_color_brewer(palette="Dark2") + theme_classic() +   theme(axis.text=element_text(size=12, color="black"), axis.title=element_text(size=14,face="bold", color="black")) + 
+#   labs(x = "Arts chronicity",y="Predicted ARTS Score") + ylim(-0.8, 0.8)+
+#   theme_DLL
+# p
+
+#sensitivity analysis
+mri_arts_long_GMM2_sub<-mri_arts_long_GMM2 %>% 
+  filter(!is.na(age80)) 
+library(MatchIt)
+set.seed(1234)
+match.it <- matchit(msex.f ~ age80, data = mri_arts_long_GMM2_sub, method="nearest", ratio=1)
+a <- summary(match.it)
+
+df.match <- match.data(match.it)[1:ncol(mri_arts_long_GMM2_sub)]
+
+mri_arts_long_GMM2_sub1<-mri_arts_long_GMM2 %>% 
+  filter(!is.na(age80)) %>% 
+  filter(diversity_grp == 0|diversity_grp==1) %>% 
+  mutate(diversity_grp.f = factor(diversity_grp,levels=c(0,1),labels=c("Non-Latino white","Non-Latino black")))
+match.it1 <- matchit(diversity_grp.f ~ age80+msex+educ, data = mri_arts_long_GMM2_sub1, method="nearest", ratio=1)
+df.match1 <- match.data(match.it)[1:ncol(mri_arts_long_GMM2_sub1)]
+
+lme4_null<-lmer(arts_score~1+(1|projid),
+            data= df.match)
+lme4_mod1<-lmer(arts_score~arts_chronicity+educ+diversity_grp.f+msex.f+(1|projid),
+            data= df.match)
+lme4_mod2<-lmer(arts_score~arts_chronicity*arteriol_scler.f+educ+diversity_grp.f+msex.f+(1|projid),
+            data= df.match)
+lme4_mod3<-lmer(arts_score~arts_chronicity*arteriol_scler.f+educ+arts_chronicity*diversity_grp.f+arts_chronicity*msex.f+(1|projid),
+            data= df.match)
+ 
+tab_model(lme4_mod1,lme4_mod2,lme4_mod3)
+
+df.match1 <- df.match1 %>% filter(diversity_grp==0|diversity_grp==1) %>% 
+  mutate(diversity_grp.f = factor(diversity_grp,levels=c(0,1),labels=c("Non-Latino white","Non-Latino black")))
+
+lme4_null<-lmer(arts_score~1+(1|projid),
+            data= df.match1)
+lme4_mod1<-lmer(arts_score~arts_chronicity+educ+diversity_grp.f+msex.f+(1|projid),
+            data= df.match1)
+lme4_mod2<-lmer(arts_score~arts_chronicity*arteriol_scler.f+educ+diversity_grp.f+msex.f+(1|projid),
+            data= df.match1)
+lme4_mod3<-lmer(arts_score~arts_chronicity*arteriol_scler.f+educ+arts_chronicity*diversity_grp.f+arts_chronicity*msex.f+(1|projid),
+            data= df.match1)
+ 
+tab_model(lme4_mod1,lme4_mod2,lme4_mod3)
+
+mri_arts_long_GMM2 <- mri_arts_long_GMM1 %>% filter(!is.na(nia_aa_sc)) 
+
+lme4_null<-lmer(arts_score~1+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod1<-lmer(arts_score~arts_chronicity+educ+diversity_grp.f+msex.f+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod2<-lmer(arts_score~arts_chronicity*nia_aa_sc.f+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod3<-lmer(arts_score~arts_chronicity*nia_aa_sc.f+educ+arts_chronicity*diversity_grp.f+arts_chronicity*msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+ 
+ tab_model(lme4_mod1,lme4_mod2,lme4_mod3)
+ mri_arts_long_GMM2 <- mri_arts_long_GMM2 %>% mutate(group = nia_aa_sc.f)
+
+ lmer2.tab <-  ggpredict(model=lme4_mod3,
+                         terms=c("arts_chronicity","nia_aa_sc.f"),
+                         type="random") %>%
+   data.frame()
+ lmer2.agefilter <- group_by(mri_arts_long_GMM2, group) %>%
+   summarize(xmin=min(arts_chronicity, na.rm=TRUE),
+             xmax=max(arts_chronicity, na.rm=TRUE)) %>%
+   ungroup() %>%
+   merge(lmer2.tab, by="group") %>%
+   dplyr::select(x, predicted, std.error, conf.low, conf.high, group) %>%
+   arrange(x, group)
+
+ lmer2.plot   <- ggplot(lmer2.agefilter,
+                        aes(x, predicted, colour = group, group=group)) +
+   geom_point(data=mri_arts_long_GMM2,
+              aes(x=arts_chronicity, y=arts_score, group=group,colour=group,
+                alpha=group),size=1,show.legend = FALSE) +
+   geom_line(data=mri_arts_long_GMM2,
+             aes(x=arts_chronicity, y=arts_score, group=projid),
+             colour="grey",
+             alpha=0.3) +
+   geom_line(size=1) +
+   scale_alpha_manual(name = "", values = c(.3, .4, .5,.6))+
+   geom_ribbon(aes(ymin=conf.low, ymax=conf.high,
+                   colour=NULL, fill=group),
+               alpha=0.1) +
+   scale_color_brewer(palette="Dark2")+
+   labs(x="Arts chronicity", y="ARTS Score") +
+   theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+   theme (legend.position=c(0.65,0.35))
+lmer2.plot
+
+mri_arts_long_GMM2 <- mri_arts_long_GMM1 %>% filter(!is.na(LB_7reg)) 
+
+lme4_null<-lmer(arts_score~1+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod1<-lmer(arts_score~arts_chronicity+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod2<-lmer(arts_score~arts_chronicity*LB_7reg.f+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod3<-lmer(arts_score~arts_chronicity*LB_7reg.f+educ+arts_chronicity*diversity_grp.f+arts_chronicity*msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+ 
+ tab_model(lme4_mod1,lme4_mod2,lme4_mod3)
+ mri_arts_long_GMM2 <- mri_arts_long_GMM2 %>% mutate(group = LB_7reg.f)
+
+ lmer2.tab <-  ggpredict(model=lme4_mod3,
+                         terms=c("arts_chronicity","LB_7reg.f"),
+                         type="random") %>%
+   data.frame()
+ lmer2.agefilter <- group_by(mri_arts_long_GMM2, group) %>%
+   summarize(xmin=min(arts_chronicity, na.rm=TRUE),
+             xmax=max(arts_chronicity, na.rm=TRUE)) %>%
+   ungroup() %>%
+   merge(lmer2.tab, by="group") %>%
+   dplyr::select(x, predicted, std.error, conf.low, conf.high, group) %>%
+   arrange(x, group)
+
+ lmer2.plot   <- ggplot(lmer2.agefilter,
+                        aes(x, predicted, colour = group, group=group)) +
+   geom_point(data=mri_arts_long_GMM2,
+              aes(x=arts_chronicity, y=arts_score, group=group,colour=group,
+                alpha=group),size=1,show.legend = FALSE) +
+   geom_line(data=mri_arts_long_GMM2,
+             aes(x=arts_chronicity, y=arts_score, group=projid),
+             colour="grey",
+             alpha=0.3) +
+   geom_line(size=1) +
+   scale_alpha_manual(name = "", values = c(.3, .4, .5,.6))+
+   geom_ribbon(aes(ymin=conf.low, ymax=conf.high,
+                   colour=NULL, fill=group),
+               alpha=0.1) +
+   scale_color_brewer(palette="Dark2")+
+   labs(x="Arts chronicity", y="ARTS Score") +
+   theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+   theme (legend.position=c(0.65,0.35))
+ lmer2.plot
+ 
+ mri_arts_long_GMM2 <- mri_arts_long_GMM1 %>% filter(!is.na(HIP_SCL_MID)) 
+
+lme4_null<-lmer(arts_score~1+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod1<-lmer(arts_score~arts_chronicity+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod2<-lmer(arts_score~arts_chronicity*HIP_SCL_MID.f+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod3<-lmer(arts_score~arts_chronicity*HIP_SCL_MID.f+educ+arts_chronicity*diversity_grp.f+arts_chronicity*msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+ 
+ tab_model(lme4_mod1,lme4_mod2,lme4_mod3)
+ mri_arts_long_GMM2 <- mri_arts_long_GMM2 %>% mutate(group = HIP_SCL_MID.f)
+
+ lmer2.tab <-  ggpredict(model=lme4_mod3,
+                         terms=c("arts_chronicity","HIP_SCL_MID.f"),
+                         type="random") %>%
+   data.frame()
+ lmer2.agefilter <- group_by(mri_arts_long_GMM2, group) %>%
+   summarize(xmin=min(arts_chronicity, na.rm=TRUE),
+             xmax=max(arts_chronicity, na.rm=TRUE)) %>%
+   ungroup() %>%
+   merge(lmer2.tab, by="group") %>%
+   dplyr::select(x, predicted, std.error, conf.low, conf.high, group) %>%
+   arrange(x, group)
+
+ lmer2.plot   <- ggplot(lmer2.agefilter,
+                        aes(x, predicted, colour = group, group=group)) +
+   geom_point(data=mri_arts_long_GMM2,
+              aes(x=arts_chronicity, y=arts_score, group=group,colour=group,
+                alpha=group),size=1,show.legend = FALSE) +
+   geom_line(data=mri_arts_long_GMM2,
+             aes(x=arts_chronicity, y=arts_score, group=projid),
+             colour="grey",
+             alpha=0.3) +
+   geom_line(size=1) +
+   scale_alpha_manual(name = "", values = c(.3, .4, .5,.6))+
+   geom_ribbon(aes(ymin=conf.low, ymax=conf.high,
+                   colour=NULL, fill=group),
+               alpha=0.1) +
+   scale_color_brewer(palette="Dark2")+
+   labs(x="Arts chronicity", y="ARTS Score") +
+   theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+   theme (legend.position=c(0.65,0.35))
+ lmer2.plot
+ 
+ mri_arts_long_GMM2 <- mri_arts_long_GMM1 %>% filter(!is.na(HIP_SCL_MIC)) 
+
+lme4_null<-lmer(arts_score~1+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod1<-lmer(arts_score~arts_chronicity+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod2<-lmer(arts_score~arts_chronicity*HIP_SCL_MIC.f+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod3<-lmer(arts_score~arts_chronicity*HIP_SCL_MIC.f+educ+arts_chronicity*diversity_grp.f+arts_chronicity*msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+ 
+ tab_model(lme4_mod1,lme4_mod2,lme4_mod3)
+ mri_arts_long_GMM2 <- mri_arts_long_GMM2 %>% mutate(group = HIP_SCL_MIC.f)
+
+ lmer2.tab <-  ggpredict(model=lme4_mod3,
+                         terms=c("arts_chronicity","HIP_SCL_MIC.f"),
+                         type="random") %>%
+   data.frame()
+ lmer2.agefilter <- group_by(mri_arts_long_GMM2, group) %>%
+   summarize(xmin=min(arts_chronicity, na.rm=TRUE),
+             xmax=max(arts_chronicity, na.rm=TRUE)) %>%
+   ungroup() %>%
+   merge(lmer2.tab, by="group") %>%
+   dplyr::select(x, predicted, std.error, conf.low, conf.high, group) %>%
+   arrange(x, group)
+
+ lmer2.plot   <- ggplot(lmer2.agefilter,
+                        aes(x, predicted, colour = group, group=group)) +
+   geom_point(data=mri_arts_long_GMM2,
+              aes(x=arts_chronicity, y=arts_score, group=group,colour=group,
+                alpha=group),size=1,show.legend = FALSE) +
+   geom_line(data=mri_arts_long_GMM2,
+             aes(x=arts_chronicity, y=arts_score, group=projid),
+             colour="grey",
+             alpha=0.3) +
+   geom_line(size=1) +
+   scale_alpha_manual(name = "", values = c(.3, .4, .5,.6))+
+   geom_ribbon(aes(ymin=conf.low, ymax=conf.high,
+                   colour=NULL, fill=group),
+               alpha=0.1) +
+   scale_color_brewer(palette="Dark2")+
+   labs(x="Arts chronicity", y="ARTS Score") +
+   theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+   theme (legend.position=c(0.65,0.35))
+ lmer2.plot
+ 
+ mri_arts_long_GMM2 <- mri_arts_long_GMM1 %>% filter(!is.na(CAA_4GP)) 
+
+lme4_null<-lmer(arts_score~1+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod1<-lmer(arts_score~arts_chronicity+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod2<-lmer(arts_score~arts_chronicity*CAA_4GP.f+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod3<-lmer(arts_score~arts_chronicity*CAA_4GP.f+educ+arts_chronicity*diversity_grp.f+arts_chronicity*msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+ 
+ tab_model(lme4_mod1,lme4_mod2,lme4_mod3)
+ mri_arts_long_GMM2 <- mri_arts_long_GMM2 %>% mutate(group = CAA_4GP.f)
+
+ lmer2.tab <-  ggpredict(model=lme4_mod3,
+                         terms=c("arts_chronicity","CAA_4GP.f"),
+                         type="random") %>%
+   data.frame()
+ lmer2.agefilter <- group_by(mri_arts_long_GMM2, group) %>%
+   summarize(xmin=min(arts_chronicity, na.rm=TRUE),
+             xmax=max(arts_chronicity, na.rm=TRUE)) %>%
+   ungroup() %>%
+   merge(lmer2.tab, by="group") %>%
+   dplyr::select(x, predicted, std.error, conf.low, conf.high, group) %>%
+   arrange(x, group)
+
+ lmer2.plot   <- ggplot(lmer2.agefilter,
+                        aes(x, predicted, colour = group, group=group)) +
+   geom_point(data=mri_arts_long_GMM2,
+              aes(x=arts_chronicity, y=arts_score, group=group,colour=group,
+                alpha=group),size=1,show.legend = FALSE) +
+   geom_line(data=mri_arts_long_GMM2,
+             aes(x=arts_chronicity, y=arts_score, group=projid),
+             colour="grey",
+             alpha=0.3) +
+   geom_line(size=1) +
+   scale_alpha_manual(name = "", values = c(.3, .4, .5,.6))+
+   geom_ribbon(aes(ymin=conf.low, ymax=conf.high,
+                   colour=NULL, fill=group),
+               alpha=0.1) +
+   scale_color_brewer(palette="Dark2")+
+   labs(x="Arts chronicity", y="ARTS Score") +
+   theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+   theme (legend.position=c(0.65,0.35))
+ lmer2.plot
+ 
+ mri_arts_long_GMM2 <- mri_arts_long_GMM1 %>% filter(!is.na(cvda_4gp2)) 
+
+lme4_null<-lmer(arts_score~1+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod1<-lmer(arts_score~arts_chronicity+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod2<-lmer(arts_score~arts_chronicity*cvda_4gp2.f+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod3<-lmer(arts_score~arts_chronicity*cvda_4gp2.f+educ+arts_chronicity*diversity_grp.f+arts_chronicity*msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+ 
+ tab_model(lme4_mod1,lme4_mod2,lme4_mod3)
+ mri_arts_long_GMM2 <- mri_arts_long_GMM2 %>% mutate(group = cvda_4gp2.f)
+
+ lmer2.tab <-  ggpredict(model=lme4_mod3,
+                         terms=c("arts_chronicity","cvda_4gp2.f"),
+                         type="random") %>%
+   data.frame()
+ lmer2.agefilter <- group_by(mri_arts_long_GMM2, group) %>%
+   summarize(xmin=min(arts_chronicity, na.rm=TRUE),
+             xmax=max(arts_chronicity, na.rm=TRUE)) %>%
+   ungroup() %>%
+   merge(lmer2.tab, by="group") %>%
+   dplyr::select(x, predicted, std.error, conf.low, conf.high, group) %>%
+   arrange(x, group)
+
+ lmer2.plot   <- ggplot(lmer2.agefilter,
+                        aes(x, predicted, colour = group, group=group)) +
+   geom_point(data=mri_arts_long_GMM2,
+              aes(x=arts_chronicity, y=arts_score, group=group,colour=group,
+                alpha=group),size=1,show.legend = FALSE) +
+   geom_line(data=mri_arts_long_GMM2,
+             aes(x=arts_chronicity, y=arts_score, group=projid),
+             colour="grey",
+             alpha=0.3) +
+   geom_line(size=1) +
+   scale_alpha_manual(name = "", values = c(.3, .4, .5,.6))+
+   geom_ribbon(aes(ymin=conf.low, ymax=conf.high,
+                   colour=NULL, fill=group),
+               alpha=0.1) +
+   scale_color_brewer(palette="Dark2")+
+   labs(x="Arts chronicity", y="ARTS Score") +
+   theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+   theme (legend.position=c(0.65,0.35))
+ lmer2.plot
+ 
+ mri_arts_long_GMM2 <- mri_arts_long_GMM1 %>% filter(!is.na(cvda_mods)) 
+
+lme4_null<-lmer(arts_score~1+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod1<-lmer(arts_score~arts_chronicity+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod2<-lmer(arts_score~arts_chronicity*cvda_mods.f+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod3<-lmer(arts_score~arts_chronicity*cvda_mods.f+educ+arts_chronicity*diversity_grp.f+arts_chronicity*msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+ 
+ tab_model(lme4_mod1,lme4_mod2,lme4_mod3)
+ mri_arts_long_GMM2 <- mri_arts_long_GMM2 %>% mutate(group = cvda_mods.f)
+
+ lmer2.tab <-  ggpredict(model=lme4_mod3,
+                         terms=c("arts_chronicity","cvda_mods.f"),
+                         type="random") %>%
+   data.frame()
+ lmer2.agefilter <- group_by(mri_arts_long_GMM2, group) %>%
+   summarize(xmin=min(arts_chronicity, na.rm=TRUE),
+             xmax=max(arts_chronicity, na.rm=TRUE)) %>%
+   ungroup() %>%
+   merge(lmer2.tab, by="group") %>%
+   dplyr::select(x, predicted, std.error, conf.low, conf.high, group) %>%
+   arrange(x, group)
+
+ lmer2.plot   <- ggplot(lmer2.agefilter,
+                        aes(x, predicted, colour = group, group=group)) +
+   geom_point(data=mri_arts_long_GMM2,
+              aes(x=arts_chronicity, y=arts_score, group=group,colour=group,
+                alpha=group),size=1,show.legend = FALSE) +
+   geom_line(data=mri_arts_long_GMM2,
+             aes(x=arts_chronicity, y=arts_score, group=projid),
+             colour="grey",
+             alpha=0.3) +
+   geom_line(size=1) +
+   scale_alpha_manual(name = "", values = c(.3, .4, .5,.6))+
+   geom_ribbon(aes(ymin=conf.low, ymax=conf.high,
+                   colour=NULL, fill=group),
+               alpha=0.1) +
+   scale_color_brewer(palette="Dark2")+
+   labs(x="Arts chronicity", y="ARTS Score") +
+   theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+   theme (legend.position=c(0.65,0.35))
+ lmer2.plot
+ 
+ mri_arts_long_GMM2 <- mri_arts_long_GMM1 %>% filter(!is.na(CI_NUM2_GTT)) 
+
+lme4_null<-lmer(arts_score~1+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod1<-lmer(arts_score~arts_chronicity+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod2<-lmer(arts_score~arts_chronicity*CI_NUM2_GTT.f+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod3<-lmer(arts_score~arts_chronicity*CI_NUM2_GTT.f+educ+arts_chronicity*diversity_grp.f+arts_chronicity*msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+ 
+ tab_model(lme4_mod1,lme4_mod2,lme4_mod3)
+ mri_arts_long_GMM2 <- mri_arts_long_GMM2 %>% mutate(group = CI_NUM2_GTT.f)
+
+ lmer2.tab <-  ggpredict(model=lme4_mod3,
+                         terms=c("arts_chronicity","CI_NUM2_GTT.f"),
+                         type="random") %>%
+   data.frame()
+ lmer2.agefilter <- group_by(mri_arts_long_GMM2, group) %>%
+   summarize(xmin=min(arts_chronicity, na.rm=TRUE),
+             xmax=max(arts_chronicity, na.rm=TRUE)) %>%
+   ungroup() %>%
+   merge(lmer2.tab, by="group") %>%
+   dplyr::select(x, predicted, std.error, conf.low, conf.high, group) %>%
+   arrange(x, group)
+
+ lmer2.plot   <- ggplot(lmer2.agefilter,
+                        aes(x, predicted, colour = group, group=group)) +
+   geom_point(data=mri_arts_long_GMM2,
+              aes(x=arts_chronicity, y=arts_score, group=group,colour=group,
+                alpha=group),size=1,show.legend = FALSE) +
+   geom_line(data=mri_arts_long_GMM2,
+             aes(x=arts_chronicity, y=arts_score, group=projid),
+             colour="grey",
+             alpha=0.3) +
+   geom_line(size=1) +
+   scale_alpha_manual(name = "", values = c(.3, .4, .5,.6))+
+   geom_ribbon(aes(ymin=conf.low, ymax=conf.high,
+                   colour=NULL, fill=group),
+               alpha=0.1) +
+   scale_color_brewer(palette="Dark2")+
+   labs(x="Arts chronicity", y="ARTS Score") +
+   theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+   theme (legend.position=c(0.65,0.35))
+ lmer2.plot
+ 
+ mri_arts_long_GMM2 <- mri_arts_long_GMM1 %>% filter(!is.na(CI_NUM2_MTT)) 
+
+lme4_null<-lmer(arts_score~1+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod1<-lmer(arts_score~arts_chronicity+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod2<-lmer(arts_score~arts_chronicity*CI_NUM2_MTT.f+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod3<-lmer(arts_score~arts_chronicity*CI_NUM2_MTT.f+educ+arts_chronicity*diversity_grp.f+arts_chronicity*msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+ 
+ tab_model(lme4_mod1,lme4_mod2,lme4_mod3)
+ mri_arts_long_GMM2 <- mri_arts_long_GMM2 %>% mutate(group = CI_NUM2_MTT.f)
+
+ lmer2.tab <-  ggpredict(model=lme4_mod3,
+                         terms=c("arts_chronicity","CI_NUM2_MTT.f"),
+                         type="random") %>%
+   data.frame()
+ lmer2.agefilter <- group_by(mri_arts_long_GMM2, group) %>%
+   summarize(xmin=min(arts_chronicity, na.rm=TRUE),
+             xmax=max(arts_chronicity, na.rm=TRUE)) %>%
+   ungroup() %>%
+   merge(lmer2.tab, by="group") %>%
+   dplyr::select(x, predicted, std.error, conf.low, conf.high, group) %>%
+   arrange(x, group)
+
+ lmer2.plot   <- ggplot(lmer2.agefilter,
+                        aes(x, predicted, colour = group, group=group)) +
+   geom_point(data=mri_arts_long_GMM2,
+              aes(x=arts_chronicity, y=arts_score, group=group,colour=group,
+                alpha=group),size=1,show.legend = FALSE) +
+   geom_line(data=mri_arts_long_GMM2,
+             aes(x=arts_chronicity, y=arts_score, group=projid),
+             colour="grey",
+             alpha=0.3) +
+   geom_line(size=1) +
+   scale_alpha_manual(name = "", values = c(.3, .4, .5,.6))+
+   geom_ribbon(aes(ymin=conf.low, ymax=conf.high,
+                   colour=NULL, fill=group),
+               alpha=0.1) +
+   scale_color_brewer(palette="Dark2")+
+   labs(x="Arts chronicity", y="ARTS Score") +
+   theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+   theme (legend.position=c(0.65,0.35))
+ lmer2.plot
+ 
+mri_arts_long_GMM2 <- mri_arts_long_GMM1 %>% filter(!is.na(tdp_st4)) 
+
+lme4_null<-lmer(arts_score~1+(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod1<-lmer(arts_score~arts_chronicity+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod2<-lmer(arts_score~arts_chronicity*tdp_st4.f+educ+diversity_grp.f+msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+lme4_mod3<-lmer(arts_score~arts_chronicity*tdp_st4.f+educ+arts_chronicity*diversity_grp.f+arts_chronicity*msex.f +(1|projid),
+            data= mri_arts_long_GMM2)
+ 
+ tab_model(lme4_mod1,lme4_mod2,lme4_mod3)
+ mri_arts_long_GMM2 <- mri_arts_long_GMM2 %>% mutate(group = tdp_st4.f)
+
+ lmer2.tab <-  ggpredict(model=lme4_mod3,
+                         terms=c("arts_chronicity","tdp_st4.f"),
+                         type="random") %>%
+   data.frame()
+ lmer2.agefilter <- group_by(mri_arts_long_GMM2, group) %>%
+   summarize(xmin=min(arts_chronicity, na.rm=TRUE),
+             xmax=max(arts_chronicity, na.rm=TRUE)) %>%
+   ungroup() %>%
+   merge(lmer2.tab, by="group") %>%
+   dplyr::select(x, predicted, std.error, conf.low, conf.high, group) %>%
+   arrange(x, group)
+
+ lmer2.plot   <- ggplot(lmer2.agefilter,
+                        aes(x, predicted, colour = group, group=group)) +
+   geom_point(data=mri_arts_long_GMM2,
+              aes(x=arts_chronicity, y=arts_score, group=group,colour=group,
+                alpha=group),size=1,show.legend = FALSE) +
+   geom_line(data=mri_arts_long_GMM2,
+             aes(x=arts_chronicity, y=arts_score, group=projid),
+             colour="grey",
+             alpha=0.3) +
+   geom_line(size=1) +
+   scale_alpha_manual(name = "", values = c(.3, .4, .5,.6))+
+   geom_ribbon(aes(ymin=conf.low, ymax=conf.high,
+                   colour=NULL, fill=group),
+               alpha=0.1) +
+   scale_color_brewer(palette="Dark2")+
+   labs(x="Arts chronicity", y="ARTS Score") +
+   theme_bw()+theme_DLL+ theme(legend.title=element_blank())+
+   theme (legend.position=c(0.65,0.35))
+ lmer2.plot
+```
+
+##### {-}
+
+#### {-}
+
+### {-}
+
+## {-}
